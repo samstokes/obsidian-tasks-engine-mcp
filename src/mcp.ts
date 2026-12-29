@@ -76,6 +76,12 @@ export interface ServerConfig {
      */
     pinRoots: boolean;
     /**
+     * Hide tasks completed more than this many days ago (`COMPLETED_MAX_DAYS`).
+     * Like the roots, a decision of whoever starts the server: there is
+     * deliberately no tool parameter for it.
+     */
+    completedMaxDays?: number;
+    /**
      * The skill for the assistant (`src/skills.ts`), served next to the tools.
      * Built once at start-up; absent, the server offers tools only.
      */
@@ -132,6 +138,10 @@ export function createServer(config: ServerConfig): McpServer {
                 'limited by it.\n\n' +
                 `Without a \`limit\`, at most ${defaultLimit} tasks are returned, and the response says ` +
                 'how many more there are. Narrow the query, or set a higher `limit`, to see them.\n\n' +
+                (config.completedMaxDays === undefined
+                    ? ''
+                    : `This server hides tasks completed or cancelled more than ${config.completedMaxDays} days ago, ` +
+                      'or without a date for it. No query can show them.\n\n') +
                 'The response always explains the query; lines that were not understood are ' +
                 'reported as errors instead of being silently dropped. Use `explain_query` to ' +
                 'check a query before running it — it does not read a vault, and ' +
@@ -175,6 +185,7 @@ export function createServer(config: ServerConfig): McpServer {
                     scope: defaultScope,
                     enableJs: config.enableJs,
                     requireGlobalFilter: true,
+                    completedMaxDays: config.completedMaxDays,
                     limit,
                     defaultLimit,
                 });
@@ -231,10 +242,11 @@ export function createServer(config: ServerConfig): McpServer {
             if (refused) return fail(refused);
 
             try {
-                const { error, explanation, dateNotes, settings } = await explainOnly(roots, filters, {
+                const { error, explanation, dateNotes, settings, completedSince } = await explainOnly(roots, filters, {
                     scope: defaultScope,
                     enableJs: config.enableJs,
                     requireGlobalFilter: true,
+                    completedMaxDays: config.completedMaxDays,
                 });
                 const parts = error ? [`## Lines not understood\n\n${error}`] : ['## Every line understood'];
                 if (dateNotes.length > 0) {
@@ -243,6 +255,7 @@ export function createServer(config: ServerConfig): McpServer {
                     }
                     parts.push(dateNotice(dateNotes));
                 }
+                if (completedSince !== null) parts.push(completedNotice(completedSince));
                 parts.push(`## Explanation\n\n${explanation}`, describeSettings(settings));
                 return { content: [{ type: 'text' as const, text: parts.join('\n\n') }], isError: error !== null };
             } catch (error) {
@@ -341,6 +354,7 @@ export function report(
     const limitNote = cut > 0 ? ` (${outcome.matchedBeforeLimit} before \`limit\`, ${cut} cut off)` : '';
     parts.push(`## Matches: ${outcome.matched} of ${outcome.total} tasks${limitNote}`);
     if (outcome.addedLimit !== null) parts.push(limitNotice(cut, outcome.addedLimit, requestedLimit));
+    if (outcome.completedSince !== null) parts.push(completedNotice(outcome.completedSince));
     if (outcome.dateNotes.length > 0) parts.push(dateNotice(outcome.dateNotes));
     // `limit 0` is how a caller counts without receiving task text; then
     // nothing is shown although tasks matched, and the line must not say
@@ -384,6 +398,15 @@ function limitNotice(notShown: number, limit: number, requested: number | undefi
     return (
         `> **Note:** ${notShown} further ${notShown === 1 ? 'task' : 'tasks'} not shown. ${why} ` +
         'This is not the complete result. To see more, narrow the query or set a higher `limit`.'
+    );
+}
+
+/** Says what `completedMaxDays` hides — not how much, which would be telling. */
+function completedNotice(since: string): string {
+    return (
+        `> **Note:** This server hides tasks completed or cancelled before ${since}, or without a date for it, ` +
+        'nested ones included. They are in no count, and no query can show them. ' +
+        'Tell the user if the question reaches further back.'
     );
 }
 

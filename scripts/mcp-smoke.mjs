@@ -135,10 +135,10 @@ function connectOptions(era) {
     return era === 'modern' ? { versionNegotiation: { mode: 'auto' } } : {};
 }
 
-async function connect(era, url, serverArgs = ['-root', vault]) {
+async function connect(era, url, serverArgs = ['-root', vault], env = {}) {
     const transport = url
         ? new StreamableHTTPClientTransport(new URL(url))
-        : new StdioClientTransport({ command: process.execPath, args: [server, ...serverArgs] });
+        : new StdioClientTransport({ command: process.execPath, args: [server, ...serverArgs], env });
     const client = new Client({ name: 'smoke', version: '1.0.0' }, connectOptions(era));
     await client.connect(transport);
     return client;
@@ -416,6 +416,48 @@ async function checkGlobalFilterRequired() {
     }
 }
 
+/** `COMPLETED_MAX_DAYS`: applied to every call, announced, and refused at the start if it is no number. */
+async function checkCompletedMaxDays() {
+    const history = mkdtempSync(join(tmpdir(), 'obsidian-tasks-history-'));
+    try {
+        writeSettings(history, '{"globalFilter": "#task"}');
+        writeFileSync(join(history, 'Note.md'), '- [ ] #task open\n    - [x] #task long ago ✅ 2020-01-01\n- [x] #task undated\n');
+        const args = { filters: 'ignore global query\nshow tree', includeDetails: true, limit: 500 };
+
+        const open = await connect('modern', null, ['-root', history]);
+        const all = text(await open.callTool({ name: 'query_tasks', arguments: args }));
+        check('without COMPLETED_MAX_DAYS old tasks are shown', all.includes('long ago') && all.includes('undated'));
+        await open.close();
+
+        const limited = await connect('modern', null, ['-root', history], { COMPLETED_MAX_DAYS: '30' });
+        const some = text(await limited.callTool({ name: 'query_tasks', arguments: args }));
+        show('query_tasks — COMPLETED_MAX_DAYS=30', { content: [{ text: some }] });
+        check('with it they are hidden', some.includes('open') && !/long ago|undated/.test(some), some);
+        check('the answer says so', some.includes('This server hides tasks completed or cancelled before'), some);
+        const { tools } = await limited.listTools();
+        check(
+            'and so does the tool description',
+            tools.find((tool) => tool.name === 'query_tasks').description.includes('more than 30 days ago'),
+        );
+        await limited.close();
+
+        for (const value of ['', ' ', 'thirty', '-1', '1.5', '30d', '1e9']) {
+            const result = spawnSync(process.execPath, [server, '-root', history], {
+                encoding: 'utf8',
+                input: '',
+                env: { ...process.env, COMPLETED_MAX_DAYS: value },
+            });
+            check(
+                `COMPLETED_MAX_DAYS=${JSON.stringify(value)} refuses to start`,
+                result.status === 2 && result.stderr.includes('COMPLETED_MAX_DAYS'),
+                result.stderr,
+            );
+        }
+    } finally {
+        rmSync(history, { recursive: true, force: true });
+    }
+}
+
 async function checkStdioRootPinning() {
     const outsideRoots = { name: 'query_tasks', arguments: { rootDirs: [root], filters: 'not done' } };
 
@@ -654,6 +696,7 @@ if (http) {
     await checkStdioRootPinning();
     await checkResultLimit();
     await checkGlobalFilterRequired();
+    await checkCompletedMaxDays();
     console.log('\n--- stdio, the skill comes from the bundle');
     await checkSkillIsBundled();
     console.log('\n--- stdio, the start');

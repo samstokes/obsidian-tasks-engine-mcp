@@ -70,6 +70,14 @@ vault, and a warning does not take that back. There is no flag to turn this off.
 The CLI and the tests run without it; the Obsidian comparison needs vaults that
 have no filter.
 
+**Old completed tasks can be hidden** (`completedMaxDays`, set from
+`COMPLETED_MAX_DAYS` in `src/server.ts`). This is a limit on the caller, so there
+is no tool parameter for it. The filter is a line in the plugin's own query
+language, placed in front of the query, where nothing the caller writes can
+continue or undo it. The vault's global query would not do: `ignore global query`
+turns it off. The same line also picks the tasks that are counted and that
+`show tree` may show, because neither goes through the filters of the query.
+
 **The trap:** `GlobalFilter`, `GlobalQuery`, `StatusRegistry` and `Settings`
 are process-wide singletons. Set them from scratch on every vault change; never
 just add to them.
