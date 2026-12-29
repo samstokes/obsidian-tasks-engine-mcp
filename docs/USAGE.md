@@ -189,6 +189,12 @@ does at startup. This matters: in a vault with a global filter, there can
 easily be three times as many checkboxes as tasks, and without the custom
 statuses `[-]` (cancelled) would count as open.
 
+**The MCP server needs a global filter.** If the settings file is missing or
+damaged, or the global filter in it is blank, every call that uses the vault is
+answered with an error. Otherwise every checkbox in the vault would count as a
+task, for example after a sync that left the settings out. The file is read on
+every call, so there is nothing to restart once it is back.
+
 ## Limiting what can be read
 
 ### Which directories a call can use

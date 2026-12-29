@@ -63,6 +63,13 @@ Without this step, the engine would use its defaults while Obsidian uses the
 user's settings. In a vault with a global filter, there can easily be three
 times as many checkboxes as tasks, and `[-]` (cancelled) would count as open.
 
+**The MCP server refuses to run without a global filter**
+(`requireGlobalFilter`, always set in `src/mcp.ts`). With the settings missing,
+damaged or without a filter, the defaults would hand out every checkbox in the
+vault, and a warning does not take that back. There is no flag to turn this off.
+The CLI and the tests run without it; the Obsidian comparison needs vaults that
+have no filter.
+
 **The trap:** `GlobalFilter`, `GlobalQuery`, `StatusRegistry` and `Settings`
 are process-wide singletons. Set them from scratch on every vault change; never
 just add to them.

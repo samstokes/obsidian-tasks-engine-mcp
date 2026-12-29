@@ -91,7 +91,20 @@ export interface EngineOptions {
      * the vault, not to the subpath.
      */
     scope?: string;
+
+    /**
+     * Throw instead of carrying on when the vault has no usable global filter:
+     * no settings file, one that cannot be read, or an empty filter.
+     *
+     * Without it a missing `data.json` means "every checkbox is a task", so a
+     * half-finished sync would silently widen what the server hands out. The
+     * MCP server always sets this (`src/mcp.ts`); the CLI and the tests do not.
+     */
+    requireGlobalFilter?: boolean;
 }
+
+/** Why the MCP server will not answer, said without anything from the vault. */
+const refusal = 'This server only answers when the vault has a global filter in the Tasks plugin settings.';
 
 export function applyVaultSettings(rootDirs: string[], options: EngineOptions = {}): AppliedSettings {
     const warnings: string[] = [];
@@ -119,6 +132,7 @@ export function applyVaultSettings(rootDirs: string[], options: EngineOptions = 
     }
 
     if (found.length === 0) {
+        if (options.requireGlobalFilter) throw new Error(`No Tasks plugin settings found (${PLUGIN_DATA}). ${refusal}`);
         warnings.push(
             'No Tasks plugin settings found (' +
                 PLUGIN_DATA +
@@ -148,12 +162,24 @@ export function applyVaultSettings(rootDirs: string[], options: EngineOptions = 
             error instanceof SyntaxError
                 ? ['not valid JSON', /line \d+ column \d+/.exec(error.message)?.[0]].filter(Boolean).join(', ')
                 : describeProblem(error, rootDirs);
+        if (options.requireGlobalFilter) {
+            // The cause may quote the file; `src/mcp.ts` only reports the message.
+            throw new Error(`${settingsFile} is not readable (${problem}). ${refusal}`, { cause: error });
+        }
         warnings.push(`${settingsFile} is not readable (${problem}). Defaults apply.`);
         return { settingsFile: null, ...currentValues(), warnings };
     }
 
     // The same order as TasksPlugin.loadSettings() in main.ts.
     const settings = getSettings();
+    // Not only `''`: valid JSON of the wrong shape can leave anything here, and
+    // a blank filter matches nearly every line.
+    if (
+        options.requireGlobalFilter &&
+        (typeof settings.globalFilter !== 'string' || settings.globalFilter.trim() === '')
+    ) {
+        throw new Error(`The global filter in ${settingsFile} is empty. ${refusal}`);
+    }
     GlobalFilter.getInstance().set(settings.globalFilter);
     GlobalFilter.getInstance().setRemoveGlobalFilter(settings.removeGlobalFilter);
     GlobalQuery.getInstance().set(settings.globalQuery);
