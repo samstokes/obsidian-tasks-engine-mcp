@@ -174,6 +174,7 @@ export function createServer(config: ServerConfig): McpServer {
                 const outcome = await runQuery(roots, filters, {
                     scope: defaultScope,
                     enableJs: config.enableJs,
+                    requireGlobalFilter: true,
                     limit,
                     defaultLimit,
                 });
@@ -233,6 +234,7 @@ export function createServer(config: ServerConfig): McpServer {
                 const { error, explanation, dateNotes, settings } = await explainOnly(roots, filters, {
                     scope: defaultScope,
                     enableJs: config.enableJs,
+                    requireGlobalFilter: true,
                 });
                 const parts = error ? [`## Lines not understood\n\n${error}`] : ['## Every line understood'];
                 if (dateNotes.length > 0) {

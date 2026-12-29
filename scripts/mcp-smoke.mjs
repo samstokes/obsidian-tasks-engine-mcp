@@ -25,7 +25,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
@@ -37,9 +37,13 @@ const verbose = argv.includes('-v') || argv.includes('--verbose');
 const eraArg = argv[argv.indexOf('--era') + 1];
 const eras = argv.includes('--era') ? [eraArg] : ['legacy', 'modern'];
 const valueOptions = ['--era', '--server'];
-const vault =
-    argv.find((arg, i) => !arg.startsWith('-') && !valueOptions.includes(argv[i - 1])) ??
-    resolve(root, 'tests/fixture-vault');
+const settingsPath = '.obsidian/plugins/obsidian-tasks-plugin/data.json';
+const givenVault = argv.find((arg, i) => !arg.startsWith('-') && !valueOptions.includes(argv[i - 1]));
+// The server refuses a vault without a global filter and the fixture vault has
+// none, so it is run on a tagged copy of it.
+const scratch = mkdtempSync(join(tmpdir(), 'obsidian-tasks-smoke-'));
+process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
+const vault = givenVault ?? taggedCopy(resolve(root, 'tests/fixture-vault'), join(scratch, 'vault'));
 // `--server PATH`: another copy of the bundle — the one an installed package
 // brings, for scripts/package-test.mjs.
 const serverArg = argv.includes('--server')
@@ -50,6 +54,24 @@ if ((argv.includes('--server') || argv.some((arg) => arg.startsWith('--server=')
     process.exit(2);
 }
 const server = serverArg ? resolve(serverArg) : resolve(root, 'dist/server.js');
+
+/** A copy of a vault in which every checkbox is tagged `#task`, the global filter. */
+function taggedCopy(source, target) {
+    cpSync(source, target, { recursive: true });
+    for (const name of readdirSync(target, { recursive: true })) {
+        if (!name.endsWith('.md')) continue;
+        const file = join(target, name);
+        writeFileSync(file, readFileSync(file, 'utf8').replace(/^([\s>]*(?:[-*+]|\d+[.)])\s+\[.\]\s)/gm, '$1#task '));
+    }
+    const settings = JSON.parse(readFileSync(join(target, settingsPath), 'utf8'));
+    writeSettings(target, JSON.stringify({ ...settings, globalFilter: '#task', removeGlobalFilter: true }));
+    return target;
+}
+
+function writeSettings(directory, content) {
+    mkdirSync(dirname(join(directory, settingsPath)), { recursive: true });
+    writeFileSync(join(directory, settingsPath), content);
+}
 
 let failures = 0;
 let checks = 0;
@@ -307,7 +329,8 @@ async function checkSkillIsBundled() {
 async function checkResultLimit() {
     const large = mkdtempSync(join(tmpdir(), 'obsidian-tasks-large-'));
     try {
-        writeFileSync(join(large, 'Many.md'), Array.from({ length: 130 }, (_, i) => `- [ ] task ${i}\n`).join(''));
+        writeFileSync(join(large, 'Many.md'), Array.from({ length: 130 }, (_, i) => `- [ ] #task task ${i}\n`).join(''));
+        writeSettings(large, JSON.stringify({ globalFilter: '#task', removeGlobalFilter: true }));
         const client = await connect('modern', null, ['-root', large]);
         const run = async (args) => {
             const response = await client.callTool({ name: 'query_tasks', arguments: { filters: 'not done', ...args } });
@@ -338,6 +361,61 @@ async function checkResultLimit() {
     }
 }
 
+/**
+ * Without a usable global filter every checkbox in the vault would count as a
+ * task, so the server answers nothing at all. The settings are read on every
+ * call: a sync that breaks them under a running server has to close it, and
+ * repairing them has to open it again.
+ */
+async function checkGlobalFilterRequired() {
+    const bare = mkdtempSync(join(tmpdir(), 'obsidian-tasks-unfiltered-'));
+    try {
+        writeFileSync(join(bare, 'Note.md'), '- [ ] #task shared\n- [ ] kept back\n');
+        const client = await connect('modern', null, ['-root', bare]);
+        const ask = (name) => client.callTool({ name, arguments: { filters: 'not done' } });
+
+        const cases = {
+            'no settings file': null,
+            'settings cut off halfway': '{"globalFilter": "#ta',
+            'settings of the wrong shape': '[]',
+            'null for settings': 'null',
+            'an empty global filter': '{"globalFilter": ""}',
+            'a blank global filter': '{"globalFilter": " "}',
+            'a global filter that is not text': '{"globalFilter": 7}',
+        };
+        const good = '{"globalFilter": "#task"}';
+        for (const [what, content] of Object.entries(cases)) {
+            if (content !== null) {
+                writeSettings(bare, good);
+                const before = await ask('query_tasks');
+                check(`a vault with a filter is answered (before: ${what})`, before.isError !== true && text(before).includes('shared'));
+                writeSettings(bare, content);
+            }
+            for (const tool of ['query_tasks', 'explain_query']) {
+                const refused = await ask(tool);
+                show(`${tool} — ${what}`, refused);
+                check(
+                    `${tool} refuses a vault with ${what}`,
+                    refused.isError === true && !/shared|kept back|## Matches/.test(text(refused)),
+                    text(refused).slice(0, 300),
+                );
+                check('and names no absolute path', !text(refused).includes(bare), text(refused).slice(0, 300));
+            }
+        }
+
+        writeSettings(bare, good);
+        const repaired = await ask('query_tasks');
+        check(
+            'once the filter is back, only filtered tasks are shown',
+            repaired.isError !== true && text(repaired).includes('shared') && !text(repaired).includes('kept back'),
+            text(repaired).slice(0, 300),
+        );
+        await client.close();
+    } finally {
+        rmSync(bare, { recursive: true, force: true });
+    }
+}
+
 async function checkStdioRootPinning() {
     const outsideRoots = { name: 'query_tasks', arguments: { rootDirs: [root], filters: 'not done' } };
 
@@ -349,7 +427,12 @@ async function checkStdioRootPinning() {
     await pinned.close();
 
     const opened = await connect('legacy', null, ['-root', vault, '--allow-any-root']);
-    const allowed = await opened.callTool(outsideRoots);
+    // A vault of its own: the repository has no global filter and would be
+    // refused for that instead.
+    const allowed = await opened.callTool({
+        name: 'query_tasks',
+        arguments: { rootDirs: [resolve(root, 'tests/fixture-vault-filter')], filters: 'not done' },
+    });
     check('--allow-any-root lifts it again', allowed.isError !== true, text(allowed).slice(0, 200));
     await opened.close();
 
@@ -570,6 +653,7 @@ if (http) {
     console.log('\n--- stdio, the root boundary');
     await checkStdioRootPinning();
     await checkResultLimit();
+    await checkGlobalFilterRequired();
     console.log('\n--- stdio, the skill comes from the bundle');
     await checkSkillIsBundled();
     console.log('\n--- stdio, the start');
