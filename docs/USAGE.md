@@ -197,6 +197,27 @@ every call, so there is nothing to restart once it is back.
 
 ## Limiting what can be read
 
+### Hiding old completed tasks
+
+A vault with years of completed tasks is a detailed, dated diary. With
+`COMPLETED_MAX_DAYS=30` in the environment of the MCP server, a call only gets
+to see completed tasks from the last 30 days:
+
+- A task that is done or cancelled more than 30 days ago is hidden, and so is one
+  without a readable date for it. Open tasks are always shown.
+- It applies to every call, and nothing in a query can lift it. The server adds
+  `(not done) OR (done on or after …) OR (cancelled on or after …)` to every query.
+- With `show tree`, a hidden task is left out with everything nested under it.
+  An open task under it still shows up as a match of its own.
+- Hidden tasks are not counted. The answer says that the limit is on and from
+  which date, but not how many tasks it hides.
+- A nested checkbox without the global filter is not a task but a plain list
+  item, so `show tree` still shows it, even if it is checked and has a date.
+
+`0` shows only what was completed today. Not set, nothing is hidden. Any other
+value that is not a whole number, a blank one included, stops the server at the
+start. "Today" depends on the time zone of the server (`TZ`).
+
 ### Which directories a call can use
 
 **`-root` is a boundary on both transports.** A call may leave out `rootDirs`,

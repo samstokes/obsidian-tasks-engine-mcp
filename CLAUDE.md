@@ -29,6 +29,8 @@ The one exception is length: over MCP, a query without a `limit` gets
 a line of the query, never a cut afterwards, so the result is still what
 Obsidian shows for the block with that line, and the response always says how
 many tasks are missing.
+`COMPLETED_MAX_DAYS` works the same way, as a line in front of the query, and
+also leaves the hidden tasks out of the total and of `show tree`.
 The Obsidian comparison in `npm test` is what holds this.
 
 The second goal, of the same rank: **a vault is private data, and this server

@@ -101,6 +101,15 @@ export interface EngineOptions {
      * MCP server always sets this (`src/mcp.ts`); the CLI and the tests do not.
      */
     requireGlobalFilter?: boolean;
+
+    /**
+     * Hide completed tasks — done or cancelled — whose date is more than this
+     * many days ago, or that have no date. Unset, nothing is hidden.
+     *
+     * A limit on what a caller may learn, not a default for the query: nothing
+     * in the query can lift it.
+     */
+    completedMaxDays?: number;
 }
 
 /** Why the MCP server will not answer, said without anything from the vault. */

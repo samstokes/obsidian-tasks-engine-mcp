@@ -26,7 +26,9 @@ import { MarkdownQueryResultsRenderer } from '../vendor/obsidian-tasks/src/Rende
 import { State } from '../vendor/obsidian-tasks/src/Obsidian/Cache';
 import { GroupDisplayHeading } from '../vendor/obsidian-tasks/src/Query/Group/GroupDisplayHeading';
 import type { ListItem } from '../vendor/obsidian-tasks/src/Task/ListItem';
-import type { Task } from '../vendor/obsidian-tasks/src/Task/Task';
+import { Task } from '../vendor/obsidian-tasks/src/Task/Task';
+
+import moment from 'moment';
 
 import { dateNotes, type DateNote } from './date-notes';
 import { applyVaultSettings, type AppliedSettings, type EngineOptions } from './settings';
@@ -41,6 +43,12 @@ export interface QueryReport {
     dateNotes: DateNote[];
     /** Which vault settings were in force. */
     settings: AppliedSettings;
+    /**
+     * The first day (`YYYY-MM-DD`) from which completed tasks are shown, or
+     * `null` without `EngineOptions.completedMaxDays`. Whoever shows the
+     * result has to say so, or "nothing done in spring" reads as an answer.
+     */
+    completedSince: string | null;
 }
 
 export interface TaskDetails {
@@ -88,7 +96,7 @@ export interface QueryOutcome extends QueryReport {
      * say so: a cut nobody mentions looks like a complete answer.
      */
     addedLimit: number | null;
-    /** Total number of tasks in the vault. */
+    /** Total number of tasks in the vault, without those `completedMaxDays` hides. */
     total: number;
     /** Files that could not be read or parsed. Never conceal these. */
     problems: string[];
@@ -196,8 +204,11 @@ async function explainOnlyExclusive(
 ): Promise<QueryReport> {
     await bootstrap();
     const settings = applyVaultSettings(rootDirs, options);
+    const completedSince = firstDayShown(options.completedMaxDays);
+    if (completedSince !== null) source = withCompletedSince(source, completedSince);
     const query = buildQuery(source);
     return {
+        completedSince,
         error: query.error ?? null,
         explanation: explain(source),
         dateNotes: dateNotes(query, new Query(source, unknownQueryFile)),
@@ -223,6 +234,14 @@ async function runQueryExclusive(
     const settings = applyVaultSettings(rootDirs, options);
     const vault = readVault(rootDirs, options.scope);
 
+    const completedSince = firstDayShown(options.completedMaxDays);
+    let shown: ReadonlySet<ListItem> | null = null;
+    if (completedSince !== null) {
+        source = withCompletedSince(source, completedSince);
+        vault.tasks = tasksShown(vault.tasks, completedSince);
+        shown = new Set(vault.tasks);
+    }
+
     const queryStarted = Date.now();
     let query = buildQuery(source);
 
@@ -230,6 +249,7 @@ async function runQueryExclusive(
         explanation: explain(source),
         dateNotes: dateNotes(query, new Query(source, unknownQueryFile)),
         settings,
+        completedSince,
         total: vault.tasks.length,
         problems: vault.problems,
         stats: {
@@ -266,7 +286,7 @@ async function runQueryExclusive(
         result = query.applyQueryToTasks(vault.tasks);
     }
 
-    const markdown = await renderMarkdown(source, query, result, vault.noteNames);
+    const markdown = await renderMarkdown(source, query, result, vault.noteNames, shown);
 
     return {
         ...base,
@@ -301,6 +321,50 @@ function withLimit(source: string, limit: number): string {
     return `${source}\n\nlimit ${limit}`;
 }
 
+/** The first day from which completed tasks are shown: today is day 0. */
+function firstDayShown(completedMaxDays: number | undefined): string | null {
+    if (completedMaxDays === undefined) return null;
+    return moment().subtract(completedMaxDays, 'days').format('YYYY-MM-DD');
+}
+
+/**
+ * The filter behind `completedMaxDays`, in the query language.
+ *
+ * `not done` is every open status. A task that is done or cancelled but has no
+ * readable date matches none of the three and stays hidden: nothing shows that
+ * it is recent.
+ */
+function completedSinceFilter(day: string): string {
+    return `(not done) OR (done on or after ${day}) OR (cancelled on or after ${day})`;
+}
+
+/**
+ * The query with that filter in front.
+ *
+ * In front, because there the caller's text cannot reach it: a trailing
+ * backslash continues a line only downwards, filters are only ever added, and
+ * `ignore global query` does not concern the query's own lines. The empty line
+ * is for a global query ending in a backslash, as in `withLimit()`.
+ */
+function withCompletedSince(source: string, day: string): string {
+    return `\n${completedSinceFilter(day)}\n${source}`;
+}
+
+/**
+ * The tasks that filter leaves, found by the engine itself.
+ *
+ * The line in the query would do for the matches. This is for what does not go
+ * through the filters: the number of tasks in the vault, and `show tree`, which
+ * shows nested tasks whether or not they match.
+ */
+function tasksShown(tasks: Task[], day: string): Task[] {
+    const query = new Query(completedSinceFilter(day));
+    const result = query.applyQueryToTasks(tasks);
+    const error = query.error ?? result.searchErrorMessage;
+    if (error !== undefined) throw new Error(`The limit on completed tasks could not be applied. ${error}`);
+    return result.groups.flatMap((group) => group.tasks);
+}
+
 /** Also explains the global filter and the global query. */
 function explain(source: string): string {
     return explainResults(source, GlobalFilter.getInstance(), GlobalQuery.getInstance(), unknownQueryFile);
@@ -316,8 +380,9 @@ async function renderMarkdown(
     query: Query,
     result: QueryResult,
     noteNames: ReadonlyMap<string, number>,
+    shown: ReadonlySet<ListItem> | null,
 ): Promise<string> {
-    const renderer = new AsDisplayed(source, query, noteNames);
+    const renderer = new AsDisplayed(source, query, noteNames, shown);
     await renderer.renderQuery(State.Warm, result);
     return renderer.markdown;
 }
@@ -351,14 +416,25 @@ export function withoutSortKey(groupName: string): string {
  *   the query says `hide backlink` or `hide nested backlink`. Without it, the
  *   reader could not tell where a task is. `short mode` shows Obsidian's reader
  *   an icon with this text as its tooltip; here the text is written out.
+ *
+ * One thing is less than Obsidian shows, and only with `completedMaxDays`: in a
+ * tree, a nested task that is not in `shown` is left out with everything under it.
  */
 class AsDisplayed extends MarkdownQueryResultsRenderer {
     constructor(
         source: string,
         query: Query,
         private readonly noteNames: ReadonlyMap<string, number>,
+        private readonly shown: ReadonlySet<ListItem> | null,
     ) {
         super(source, noQueryFile, query);
+    }
+
+    // Called for the matches and again for the children of every item.
+    protected override addTaskList(listItems: ListItem[]): Promise<void> {
+        const { shown } = this;
+        if (shown === null) return super.addTaskList(listItems);
+        return super.addTaskList(listItems.filter((item) => !(item instanceof Task) || shown.has(item)));
     }
 
     // The renderer builds a line from `toString()` or `description` and offers

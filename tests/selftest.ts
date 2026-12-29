@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import moment from 'moment';
+
 import { dateNotes } from '../src/date-notes';
 import { explainOnly, runQuery, withoutSortKey, type QueryOutcome } from '../src/engine';
 import { checkVault, RULES } from '../src/invariants';
@@ -444,6 +446,98 @@ console.log('\nLimits added to a query');
         check('unless the query ignores the global query', ignoring.matched === 3, String(ignoring.matched));
     } finally {
         rmSync(limited, { recursive: true, force: true });
+    }
+}
+
+console.log('\nOld completed tasks hidden (completedMaxDays)');
+{
+    const history = mkdtempSync(join(tmpdir(), 'obsidian-tasks-history-'));
+    const daysAgo = (days: number) => moment().subtract(days, 'days').format('YYYY-MM-DD');
+    const settings = (globalQuery: string) =>
+        writeFileSync(
+            join(history, '.obsidian', 'plugins', 'obsidian-tasks-plugin', 'data.json'),
+            JSON.stringify({ globalFilter: '#task', globalQuery, presets: { everything: 'done' } }),
+        );
+    try {
+        mkdirSync(join(history, '.obsidian', 'plugins', 'obsidian-tasks-plugin'), { recursive: true });
+        settings('');
+        writeFileSync(
+            join(history, 'Note.md'),
+            [
+                '- [ ] #task open',
+                `    - [x] #task SECRET nested ✅ ${daysAgo(31)}`,
+                '        - SECRET note on it',
+                `    - [x] #task nested recent ✅ ${daysAgo(2)}`,
+                '    - plain note',
+                `- [x] #task boundary ✅ ${daysAgo(30)}`,
+                `- [x] #task today ✅ ${daysAgo(0)}`,
+                `- [-] #task cancelled recently ❌ ${daysAgo(5)}`,
+                `- [x] #task SECRET old ✅ ${daysAgo(31)}`,
+                '    - [ ] #task open below an old one',
+                `- [-] #task SECRET cancelled ❌ ${daysAgo(400)}`,
+                '- [x] #task SECRET undated',
+                '- [x] #task SECRET impossible date ✅ 2020-13-45',
+                '',
+            ].join('\n'),
+        );
+        const run = (filters: string, completedMaxDays?: number) =>
+            runQuery([history], filters, { completedMaxDays });
+        const leaks = (outcome: QueryOutcome) => JSON.stringify(outcome).includes('SECRET');
+
+        const whole = await run('');
+        check('without the option nothing is hidden', whole.matched === 11 && whole.completedSince === null, `${whole.matched}`);
+
+        const limited = await run('', 30);
+        check(
+            'open and recently closed tasks are shown, the 30th day included',
+            descriptions(limited).sort().join(', ') ===
+                'boundary, cancelled recently, nested recent, open, open below an old one, today',
+            descriptions(limited).join(', '),
+        );
+        check('the hidden ones are not in the total either', limited.total === 6, String(limited.total));
+        check('the explanation shows the added filter', limited.explanation.includes(`(done on or after ${daysAgo(30)})`));
+        check('no note on the added dates', limited.dateNotes.length === 0, JSON.stringify(limited.dateNotes));
+
+        const tree = await run('description includes open\nshow tree', 30);
+        check(
+            '`show tree` leaves out old nested tasks with what is under them, and nothing else',
+            !leaks(tree) && /nested recent/.test(tree.markdown) && /plain note/.test(tree.markdown),
+            tree.markdown,
+        );
+
+        const today = await run('done', 0);
+        check('0 days: only what was completed today', descriptions(today).join() === 'today', descriptions(today).join());
+
+        for (const query of [
+            'done',
+            'ignore global query\ndone',
+            'done before 2100-01-01',
+            'done date is invalid',
+            'preset everything',
+            '(done) OR (not done)\nshow tree\nexplain',
+            'OR (done)',
+            '\\\nOR (done)',
+            ') OR (done)',
+            'done \\',
+            'group by done\nsort by done\nshow tree\nlimit 500',
+            'is not blocked\nview columns by status',
+        ]) {
+            const outcome = await run(query, 30);
+            check(`not lifted by ${JSON.stringify(query)}`, !leaks(outcome) && outcome.total <= 6, outcome.markdown);
+        }
+
+        for (const globalQuery of ['show tree \\', 'done \\', 'done\n#\\', 'limit 3\\\\']) {
+            settings(globalQuery);
+            check(`nor by the global query ${JSON.stringify(globalQuery)}`, !leaks(await run('done', 30)));
+        }
+        settings('');
+
+        const explained = await explainOnly([history], 'done', { completedMaxDays: 30 });
+        check('explaining a query shows the filter too', explained.explanation.includes(`(done on or after ${daysAgo(30)})`));
+        const text = report(await run('done', 30), true, 'done', undefined);
+        check('the answer says that something is hidden', text.includes(`completed or cancelled before ${daysAgo(30)}`), text);
+    } finally {
+        rmSync(history, { recursive: true, force: true });
     }
 }
 

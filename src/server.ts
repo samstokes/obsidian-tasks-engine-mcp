@@ -83,6 +83,13 @@ const headersTimeout = 10_000;
  */
 const sharedSecret = process.env.OBSIDIAN_TASKS_MCP_TOKEN;
 
+/**
+ * How many days back completed tasks are shown — a limit on what a caller may
+ * learn of the vault's history. An environment variable like the one above, so
+ * a deployment can set it without changing the command.
+ */
+const completedMaxDaysText = process.env.COMPLETED_MAX_DAYS;
+
 const usage = `Usage: obsidian-tasks-engine-mcp -root VAULT [-root VAULT …] [options]
        (from a clone: node dist/server.js -root VAULT …)
 
@@ -98,6 +105,10 @@ configuration; run by hand in a terminal it only waits for a client.
   --allow-any-root  let a call name any directory in \`rootDirs\` (not with --http)
   --version         print the version and exit
   --help            print this and exit
+
+Environment:
+  COMPLETED_MAX_DAYS=N  hide tasks completed or cancelled more than N days ago,
+                        or without a date for it. No query can show them.
 `;
 
 const { roots, scope, httpPort, allowAnyRoot, help, showVersion, error } = parseArgs(process.argv.slice(2));
@@ -112,6 +123,13 @@ if (showVersion) {
 }
 if (error) {
     process.stderr.write(`${error} See --help.\n`);
+    process.exit(2);
+}
+
+// Set but not a number, blank included, is refused: starting without the limit
+// would give out what it was meant to hide.
+if (completedMaxDaysText !== undefined && !/^\d{1,5}$/.test(completedMaxDaysText)) {
+    process.stderr.write('COMPLETED_MAX_DAYS must be a whole number of days from 0 to 99999, or not set at all.\n');
     process.exit(2);
 }
 
@@ -149,6 +167,7 @@ const config: ServerConfig = {
     roots,
     scope,
     pinRoots: roots.length > 0 && !allowAnyRoot,
+    completedMaxDays: completedMaxDaysText === undefined ? undefined : Number(completedMaxDaysText),
     skills: await loadSkills(),
 };
 

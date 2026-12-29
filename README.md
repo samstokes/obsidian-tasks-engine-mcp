@@ -18,8 +18,9 @@ with the plugin's own engine.**
 </div>
 
 > **About this fork:** it is [Cito/obsidian-tasks-engine-mcp](https://github.com/Cito/obsidian-tasks-engine-mcp)
-> with one change. The MCP server refuses to answer when the vault has no
-> [global filter](docs/USAGE.md#the-vaults-settings) in the Tasks plugin's settings.
+> with two changes. The MCP server refuses to answer when the vault has no
+> [global filter](docs/USAGE.md#the-vaults-settings) in the Tasks plugin's settings,
+> and it can [hide old completed tasks](docs/USAGE.md#hiding-old-completed-tasks).
 
 Ask what is due this week, what is blocked or what you finished last month, and
 your assistant answers from the tasks in your [Obsidian](https://obsidian.md)
