@@ -101,6 +101,7 @@ export function createServer(config: ServerConfig): McpServer {
                 'what the query actually does.\n' +
                 'Query language reference: https://publish.obsidian.md/tasks/Queries/About+Queries',
             maxToolInputElements,
+            extensions: config.skills ? [config.skills] : [],
         },
     );
 
@@ -263,10 +264,6 @@ export function createServer(config: ServerConfig): McpServer {
             }
         },
     );
-
-    // Before connecting, as the SDK requires; the transports connect after
-    // this factory returns.
-    config.skills?.attach(server);
 
     return server;
 }
